@@ -240,13 +240,11 @@ static void RunReconcileTimeoutCase(const char *method,
 {
     const PlatformContext saved_class = VSYSTEMHARDCLASS;
     const EvalMode saved_eval_mode = EVAL_MODE;
-    const bool saved_dontdo = DONTDO;
 
     ClearTimeOut();
     ALARM_PID = -1;
     VSYSTEMHARDCLASS = PLATFORM_CONTEXT_LINUX;
     EVAL_MODE = EVAL_MODE_NORMAL;
-    DONTDO = false;
 
     reconcile_timeout_test_active = true;
     reconcile_popen_start_clock = simulate_postfork_clock;
@@ -288,7 +286,6 @@ static void RunReconcileTimeoutCase(const char *method,
     ClearTimeOut();
     VSYSTEMHARDCLASS = saved_class;
     EVAL_MODE = saved_eval_mode;
-    DONTDO = saved_dontdo;
 
     assert_int_equal(res, PROMISE_RESULT_FAIL);
     assert_int_equal(reconcile_settimeout_calls, 2);
