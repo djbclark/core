@@ -1,7 +1,67 @@
 #include <test.h>
-#include <nfs.c>
-#include <nfs.h>
+
+#include <cf3.defs.h>
+#include <cf3.extern.h>
+#include <eval_context.h>
 #include <item_lib.h>
+#include <nfs.h>
+#include <pipes.h>
+#include <policy.h>
+#include <rlist.h>
+#include <timeout.h>
+
+#include <errno.h>
+#include <unistd.h>
+
+/* Test-TU interposition for SetTimeOut() and cf_popen() inside cf-agent/nfs.c
+ * to verify ReconcileMountOptions() retires B18 TIMEOUT_ARMED/TIMEOUT_PENDING
+ * via ClearTimeOut() before LiveMountConverged(), with zero production seams. */
+static bool reconcile_timeout_test_active = false;
+static bool reconcile_popen_start_clock = false;
+static int reconcile_settimeout_calls = 0;
+static int reconcile_popen_calls = 0;
+static bool observed_armed_before_live_check = true;
+static unsigned int observed_alarm_before_live_check = 99;
+
+static void test_SetTimeOut(int timeout)
+{
+    if (reconcile_timeout_test_active)
+    {
+        reconcile_settimeout_calls++;
+        if (reconcile_settimeout_calls == 2)
+        {
+            /* LiveMountConverged() -> LoadMountInfo() immediately follows
+             * ReconcileMountOptions()'s ClearTimeOut(). Both TIMEOUT_ARMED
+             * and TIMEOUT_PENDING must already be cleared. */
+            observed_armed_before_live_check = TimeOutIsArmed();
+            StartTimeOutClock();
+            observed_alarm_before_live_check = alarm(0);
+        }
+    }
+    SetTimeOut(timeout);
+}
+
+static FILE *test_cf_popen(const char *command, const char *type,
+                           bool capture_stderr)
+{
+    if (reconcile_timeout_test_active)
+    {
+        reconcile_popen_calls++;
+        if ((reconcile_popen_calls == 1) && reconcile_popen_start_clock)
+        {
+            StartTimeOutClock();
+        }
+        errno = ENOMEM;
+        return NULL;
+    }
+    return cf_popen(command, type, capture_stderr);
+}
+
+#define SetTimeOut test_SetTimeOut
+#define cf_popen test_cf_popen
+#include <nfs.c>
+#undef SetTimeOut
+#undef cf_popen
 
 static void test_MatchFSInFstab(void)
 {
@@ -174,6 +234,89 @@ static void test_GetFstabEntryOptions(void)
     assert_true(GetFstabEntryOptions("/mnt/opts/nosuchmount") == NULL);
 }
 
+static void RunReconcileTimeoutCase(const char *method,
+                                    bool simulate_postfork_clock,
+                                    int expected_popen_calls)
+{
+    const PlatformContext saved_class = VSYSTEMHARDCLASS;
+    const EvalMode saved_eval_mode = EVAL_MODE;
+    const bool saved_dontdo = DONTDO;
+
+    ClearTimeOut();
+    ALARM_PID = -1;
+    VSYSTEMHARDCLASS = PLATFORM_CONTEXT_LINUX;
+    EVAL_MODE = EVAL_MODE_NORMAL;
+    DONTDO = false;
+
+    reconcile_timeout_test_active = true;
+    reconcile_popen_start_clock = simulate_postfork_clock;
+    reconcile_settimeout_calls = 0;
+    reconcile_popen_calls = 0;
+    observed_armed_before_live_check = true;
+    observed_alarm_before_live_check = 99;
+
+    EvalContext *ctx = EvalContextNew();
+    Policy *policy = PolicyNew();
+    Bundle *bundle = PolicyAppendBundle(policy, "default", "test_nfs",
+                                        "agent", NULL, "test.cf",
+                                        EVAL_ORDER_UNDEFINED);
+    BundleSection *section = BundleAppendSection(bundle, "storage");
+    Promise *pp = BundleSectionAppendPromise(
+        section, "/mnt/test",
+        (Rval) { NULL, RVAL_TYPE_NOPROMISEE }, NULL, NULL);
+
+    Rlist *methods = NULL;
+    RlistAppendScalar(&methods, method);
+    Rlist *opts = NULL;
+    RlistAppendScalar(&opts, "rw");
+
+    Attributes a;
+    memset(&a, 0, sizeof(a));
+    a.transaction.action = cfa_fix;
+    a.mount.mount_type = "nfs";
+    a.mount.mount_server = "srv";
+    a.mount.mount_source = "/export";
+    a.mount.mount_options = opts;
+    a.mount.remount_methods = methods;
+    a.mount.remount_timeout = 5;
+
+    PromiseResult res = ReconcileMountOptions(ctx, "/mnt/test", &a, pp);
+
+    /* Clean up the timer armed by LoadMountInfo() before its stubbed
+     * cf_popen() early-return (known limit outside B15). */
+    reconcile_timeout_test_active = false;
+    ClearTimeOut();
+    VSYSTEMHARDCLASS = saved_class;
+    EVAL_MODE = saved_eval_mode;
+    DONTDO = saved_dontdo;
+
+    assert_int_equal(res, PROMISE_RESULT_FAIL);
+    assert_int_equal(reconcile_settimeout_calls, 2);
+    assert_int_equal(reconcile_popen_calls, expected_popen_calls);
+    assert_false(observed_armed_before_live_check);
+    assert_int_equal((int) observed_alarm_before_live_check, 0);
+
+    RlistDestroy(methods);
+    RlistDestroy(opts);
+    PolicyDestroy(policy);
+    EvalContextDestroy(ctx);
+}
+
+static void test_ReconcileMountOptions_clears_timeout_remount_prefork_fail(void)
+{
+    RunReconcileTimeoutCase("remount", false, 2);
+}
+
+static void test_ReconcileMountOptions_clears_timeout_remount_postfork_fail(void)
+{
+    RunReconcileTimeoutCase("remount", true, 2);
+}
+
+static void test_ReconcileMountOptions_clears_timeout_unmount_mount_fail(void)
+{
+    RunReconcileTimeoutCase("unmount_mount", false, 3);
+}
+
 int main()
 {
     PRINT_TEST_BANNER();
@@ -183,6 +326,9 @@ int main()
         unit_test(test_OptionStringExpandDefaults),
         unit_test(test_MountOptionsFromLine),
         unit_test(test_GetFstabEntryOptions),
+        unit_test(test_ReconcileMountOptions_clears_timeout_remount_prefork_fail),
+        unit_test(test_ReconcileMountOptions_clears_timeout_remount_postfork_fail),
+        unit_test(test_ReconcileMountOptions_clears_timeout_unmount_mount_fail),
     };
 
     return run_tests(tests);
