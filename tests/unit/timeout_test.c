@@ -327,6 +327,18 @@ static void test_clear_retires_an_unstarted_clock(void)
     assert_false(TimeOutIsArmed());
 }
 
+/* Same CLOCK_MONOTONIC / CLOCK_REALTIME fallback as process_unix.c. */
+static int64_t TestClockNs(void)
+{
+    struct timespec ts;
+#ifdef CLOCK_MONOTONIC
+    xclock_gettime(CLOCK_MONOTONIC, &ts);
+#else
+    xclock_gettime(CLOCK_REALTIME, &ts);
+#endif
+    return (int64_t) ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
 /* When a timed-out child did not become its own process-group leader (still
  * shares its parent's process group), TimeOut() must terminate only the child
  * and must not signal the shared process group. Run the timeout worker and
@@ -436,13 +448,14 @@ static void test_timeout_non_leader_preserves_sibling(void)
      * of its setpgid(0, 0); EACCES/ESRCH after exec/exit are harmless. */
     (void) setpgid(worker, worker);
 
-    /* Wait with a monotonic deadline so a hung target cannot wedge the test.
+    /* Wait with a bounded deadline so a hung target cannot wedge the test.
      * On timeout, signal -worker BEFORE reaping worker so its PID/PGID stays
      * reserved (POSIX XBD 4.17). On normal exit (or early worker exit), the
      * kernel closes worker's sole hold[1] fd so any remaining grandchild wakes
      * from read() and exits without post-reap group signalling. */
-    struct timespec start;
-    assert_int_equal(clock_gettime(CLOCK_MONOTONIC, &start), 0);
+    const int64_t start = TestClockNs();
+    int64_t prev = start;
+    int64_t deadline = start + 20LL * 1000000000LL;
 
     int worker_status = 0;
     pid_t waited = 0;
@@ -459,9 +472,13 @@ static void test_timeout_non_leader_preserves_sibling(void)
             break;
         }
 
-        struct timespec now;
-        assert_int_equal(clock_gettime(CLOCK_MONOTONIC, &now), 0);
-        if ((now.tv_sec - start.tv_sec) >= 20)
+        const int64_t now = TestClockNs();
+        if (now < prev)
+        {
+            deadline -= (prev - now);
+        }
+        prev = now;
+        if (now >= deadline)
         {
             timed_out = true;
             /* Worker is still unreaped, so its PID/PGID cannot be reused. */
