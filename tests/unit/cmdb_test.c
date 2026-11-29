@@ -997,6 +997,144 @@ static void test_unreadable_file_fails_closed(void)
     RemoveCMDBFile();
 }
 
+static void test_numbers_install_as_written(void)
+{
+    /* Decision 35 (djbclark/core#105): LoadCMDBData() copies parsed JSON
+     * number lexemes byte-for-byte across all three variable projections
+     * (CF_DATA_TYPE_STRING, CF_DATA_TYPE_STRING_LIST, CF_DATA_TYPE_CONTAINER)
+     * without float rounding or 64-bit integer truncation. */
+    WriteCMDBFile(
+        "{\n"
+        "  \"vars\": {\n"
+        "    \"n_small\": 0.00049,\n"
+        "    \"n_pi\": 3.14159265,\n"
+        "    \"n_sci_pos\": 1e5,\n"
+        "    \"n_sci_neg\": 1e-8,\n"
+        "    \"n_u64\": 9223372036854775808,\n"
+        "    \"n_ten30\": 1000000000000000000000000000000,\n"
+        "    \"n_exp30\": 1e30,\n"
+        "    \"n_int\": 42,\n"
+        "    \"n_neg_zero\": -0,\n"
+        "    \"ctrl_str\": \"hello\",\n"
+        "    \"num_list\": [0.00049, 3.14159265, 1e5, 1e-8,\n"
+        "                 9223372036854775808,\n"
+        "                 1000000000000000000000000000000,\n"
+        "                 1e30, 42, -0, \"hello\"],\n"
+        "    \"num_container\": {\n"
+        "      \"small\": 0.00049,\n"
+        "      \"pi\": 3.14159265,\n"
+        "      \"sci_pos\": 1e5,\n"
+        "      \"sci_neg\": 1e-8,\n"
+        "      \"u64\": 9223372036854775808,\n"
+        "      \"ten30\": 1000000000000000000000000000000,\n"
+        "      \"exp30\": 1e30,\n"
+        "      \"int\": 42,\n"
+        "      \"neg_zero\": -0,\n"
+        "      \"str\": \"hello\"\n"
+        "    }\n"
+        "  },\n"
+        "  \"variables\": {\n"
+        "    \"meta_u64\": { \"value\": 9223372036854775808 },\n"
+        "    \"meta_neg_zero\": { \"value\": -0 }\n"
+        "  }\n"
+        "}\n");
+
+    EvalContext *ctx = EvalContextNew();
+    assert_true(LoadCMDBData(ctx));
+
+    /* 1. CF_DATA_TYPE_STRING (scalars in vars and variables) */
+    assert_string_equal(InstalledScalar(ctx, "data:variables.n_small"),
+                        "0.00049");
+    assert_string_equal(InstalledScalar(ctx, "data:variables.n_pi"),
+                        "3.14159265");
+    assert_string_equal(InstalledScalar(ctx, "data:variables.n_sci_pos"),
+                        "1e5");
+    assert_string_equal(InstalledScalar(ctx, "data:variables.n_sci_neg"),
+                        "1e-8");
+    assert_string_equal(InstalledScalar(ctx, "data:variables.n_u64"),
+                        "9223372036854775808");
+    assert_string_equal(InstalledScalar(ctx, "data:variables.n_ten30"),
+                        "1000000000000000000000000000000");
+    assert_string_equal(InstalledScalar(ctx, "data:variables.n_exp30"),
+                        "1e30");
+    assert_string_equal(InstalledScalar(ctx, "data:variables.n_int"),
+                        "42");
+    assert_string_equal(InstalledScalar(ctx, "data:variables.n_neg_zero"),
+                        "-0");
+    assert_string_equal(InstalledScalar(ctx, "data:variables.ctrl_str"),
+                        "hello");
+    assert_string_equal(InstalledScalar(ctx, "data:variables.meta_u64"),
+                        "9223372036854775808");
+    assert_string_equal(InstalledScalar(ctx, "data:variables.meta_neg_zero"),
+                        "-0");
+
+    /* 2. CF_DATA_TYPE_STRING_LIST */
+    static const char *const expected_list[] = {
+        "0.00049",
+        "3.14159265",
+        "1e5",
+        "1e-8",
+        "9223372036854775808",
+        "1000000000000000000000000000000",
+        "1e30",
+        "42",
+        "-0",
+        "hello",
+    };
+    VarRef *list_ref = VarRefParse("data:variables.num_list");
+    DataType list_type = CF_DATA_TYPE_NONE;
+    const Rlist *rlist = EvalContextVariableGetPlaintext(ctx, list_ref,
+                                                         &list_type);
+    VarRefDestroy(list_ref);
+    assert_true(rlist != NULL);
+    assert_int_equal(list_type, CF_DATA_TYPE_STRING_LIST);
+    const Rlist *rp = rlist;
+    for (size_t i = 0; i < sizeof(expected_list) / sizeof(expected_list[0]); i++)
+    {
+        assert_true(rp != NULL);
+        assert_string_equal(RlistScalarValue(rp), expected_list[i]);
+        rp = rp->next;
+    }
+    assert_true(rp == NULL);
+
+    /* 3. CF_DATA_TYPE_CONTAINER */
+    static const struct
+    {
+        const char *key;
+        const char *expected;
+    } container_cases[] = {
+        { "small", "0.00049" },
+        { "pi", "3.14159265" },
+        { "sci_pos", "1e5" },
+        { "sci_neg", "1e-8" },
+        { "u64", "9223372036854775808" },
+        { "ten30", "1000000000000000000000000000000" },
+        { "exp30", "1e30" },
+        { "int", "42" },
+        { "neg_zero", "-0" },
+        { "str", "hello" },
+    };
+    VarRef *ctr_ref = VarRefParse("data:variables.num_container");
+    DataType ctr_type = CF_DATA_TYPE_NONE;
+    const JsonElement *ctr = EvalContextVariableGetPlaintext(ctx, ctr_ref,
+                                                             &ctr_type);
+    VarRefDestroy(ctr_ref);
+    assert_true(ctr != NULL);
+    assert_int_equal(ctr_type, CF_DATA_TYPE_CONTAINER);
+    for (size_t i = 0;
+         i < sizeof(container_cases) / sizeof(container_cases[0]);
+         i++)
+    {
+        const JsonElement *el = JsonObjectGet(ctr, container_cases[i].key);
+        assert_true(el != NULL);
+        assert_string_equal(JsonPrimitiveGetAsString(el),
+                            container_cases[i].expected);
+    }
+
+    EvalContextDestroy(ctx);
+    RemoveCMDBFile();
+}
+
 int main()
 {
     PRINT_TEST_BANNER();
@@ -1036,6 +1174,7 @@ int main()
         unit_test(test_whitespace_after_document_is_fine),
         unit_test(test_unknown_metadata_key_installs_nothing),
         unit_test(test_embedded_nul_byte_installs_nothing),
+        unit_test(test_numbers_install_as_written),
     };
 
     int ret = run_tests(tests);

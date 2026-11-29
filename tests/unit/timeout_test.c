@@ -327,6 +327,52 @@ static void test_clear_retires_an_unstarted_clock(void)
     assert_false(TimeOutIsArmed());
 }
 
+/* When a timed-out child did not become its own process-group leader (still
+ * shares our process group), TimeOut() must terminate only the child and must
+ * not signal the shared process group. A sentinel sibling in our process group
+ * discriminates any regression to kill(-pgid, SIGKILL). */
+static void test_timeout_does_not_signal_sibling_when_child_not_pgrp_leader(void)
+{
+    pid_t sentinel = fork();
+    if (sentinel == 0)
+    {
+        sleep(15);
+        _exit(0);
+    }
+    assert_true(sentinel > 0);
+
+    pid_t target = fork();
+    if (target == 0)
+    {
+        /* Deliberately stay in the parent's process group (no setpgid). */
+        sleep(15);
+        _exit(0);
+    }
+    assert_true(target > 0);
+
+    assert_int_equal(getpgid(target), getpgrp());
+    assert_int_not_equal(getpgid(target), target);
+
+    SetTimeOut(1);
+    ALARM_PID = target;
+    StartTimeOutClock();
+    WaitForAlarm();
+
+    assert_true(TimeOutHasFired());
+    assert_true(TimeOutSignalledProcess());
+    ClearTimeOut();
+
+    int target_status = 0;
+    assert_int_equal(waitpid(target, &target_status, 0), target);
+    assert_true(WIFSIGNALED(target_status));
+
+    int sentinel_status = 0;
+    assert_int_equal(waitpid(sentinel, &sentinel_status, WNOHANG), 0);
+
+    kill(sentinel, SIGKILL);
+    assert_int_equal(waitpid(sentinel, &sentinel_status, 0), sentinel);
+}
+
 int main()
 {
     const UnitTest tests[] =
@@ -342,7 +388,8 @@ int main()
         unit_test(test_clock_does_not_run_before_the_fork),
         unit_test(test_set_leaves_the_clock_stopped),
         unit_test(test_start_runs_the_clock_once),
-        unit_test(test_clear_retires_an_unstarted_clock)
+        unit_test(test_clear_retires_an_unstarted_clock),
+        unit_test(test_timeout_does_not_signal_sibling_when_child_not_pgrp_leader)
     };
 
     PRINT_TEST_BANNER();

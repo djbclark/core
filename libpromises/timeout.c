@@ -111,33 +111,38 @@ void TimeOut()
     TIMEOUT_FIRED = 1;
     TIMEOUT_ARMED = 0;
 
-    if (ALARM_PID != -1)
+    const pid_t pid = ALARM_PID;
+    if (pid != -1)
     {
         TIMEOUT_SIGNALLED = 1;
-        Log(LOG_LEVEL_VERBOSE, "Time out of process %jd", (intmax_t)ALARM_PID);
+        Log(LOG_LEVEL_VERBOSE, "Time out of process %jd", (intmax_t) pid);
 
 #ifndef __MINGW32__
         /* Must be read before GracefulTerminate(): afterwards getpgid() fails
          * with ESRCH. */
-        const pid_t pgid = getpgid(ALARM_PID);
+        const pid_t pgid = getpgid(pid);
         if (pgid == -1)
         {
             Log(LOG_LEVEL_WARNING,
                 "Could not read the process group of timed-out process %jd (getpgid: %s), not signalling its process group",
-                (intmax_t)ALARM_PID, GetErrorStr());
+                (intmax_t) pid, GetErrorStr());
         }
 #endif
 
-        GracefulTerminate(ALARM_PID, PROCESS_START_TIME_UNKNOWN);
+        GracefulTerminate(pid, PROCESS_START_TIME_UNKNOWN);
 
 #ifndef __MINGW32__
         /* GracefulTerminate() reaches only the process we started; its
-         * descendants keep the pipe open. The pgid check matters: if setpgid()
-         * in cf_popen()'s child did not take effect, the process is still in
-         * our group and a negative kill() would signal us. */
-        if (pgid == ALARM_PID)
+         * descendants keep the pipe open. Only signal the child's process
+         * group when getpgid() confirmed it is its own group leader. Using
+         * -pid (never -pgid) plus POSIX XBD 4.17 PID/PGID reuse rules
+         * guarantees we never signal the agent's own or an unrelated process
+         * group (if setpgid() did not take effect, skipping avoids a spurious
+         * ESRCH from kill(-pid) and a regression to kill(-pgid) would kill
+         * the caller's group). */
+        if (pgid == pid)
         {
-            kill(-ALARM_PID, SIGKILL);
+            kill(-pid, SIGKILL);
         }
 #endif
     }
