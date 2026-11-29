@@ -328,49 +328,127 @@ static void test_clear_retires_an_unstarted_clock(void)
 }
 
 /* When a timed-out child did not become its own process-group leader (still
- * shares our process group), TimeOut() must terminate only the child and must
- * not signal the shared process group. A sentinel sibling in our process group
- * discriminates any regression to kill(-pgid, SIGKILL). */
-static void test_timeout_does_not_signal_sibling_when_child_not_pgrp_leader(void)
+ * shares its parent's process group), TimeOut() must terminate only the child
+ * and must not signal the shared process group. Run the timeout worker and
+ * both children in a private process group so a kill(-pgid, SIGKILL)
+ * regression kills only that private group without touching the test runner
+ * or harness, and synchronize child lifetimes via a hold pipe. */
+static void test_timeout_non_leader_preserves_sibling(void)
 {
-    pid_t sentinel = fork();
-    if (sentinel == 0)
+    pid_t worker = fork();
+    if (worker == 0)
     {
-        sleep(15);
+        if (setpgid(0, 0) != 0)
+        {
+            _exit(10);
+        }
+
+        int hold[2];
+        if (pipe(hold) != 0)
+        {
+            _exit(11);
+        }
+
+        pid_t sentinel = fork();
+        if (sentinel == 0)
+        {
+            close(hold[1]);
+            char b;
+            ssize_t n;
+            while (((n = read(hold[0], &b, 1)) > 0) ||
+                   ((n == -1) && (errno == EINTR)))
+            {
+            }
+            close(hold[0]);
+            _exit(0);
+        }
+        if (sentinel < 0)
+        {
+            _exit(12);
+        }
+
+        pid_t target = fork();
+        if (target == 0)
+        {
+            /* Deliberately stay in worker's process group (no setpgid). */
+            close(hold[1]);
+            char b;
+            ssize_t n;
+            while (((n = read(hold[0], &b, 1)) > 0) ||
+                   ((n == -1) && (errno == EINTR)))
+            {
+            }
+            close(hold[0]);
+            _exit(0);
+        }
+        if (target < 0)
+        {
+            _exit(13);
+        }
+
+        close(hold[0]);
+
+        const pid_t worker_pgrp = getpgrp();
+        if ((getpgid(target) != worker_pgrp) ||
+            (getpgid(target) == target) ||
+            (getpgid(sentinel) != worker_pgrp))
+        {
+            _exit(14);
+        }
+
+        SetTimeOut(1);
+        ALARM_PID = target;
+        StartTimeOutClock();
+        WaitForAlarm();
+
+        if (!TimeOutHasFired() || !TimeOutSignalledProcess())
+        {
+            _exit(15);
+        }
+        ClearTimeOut();
+
+        int target_status = 0;
+        if ((waitpid(target, &target_status, 0) != target) ||
+            !WIFSIGNALED(target_status))
+        {
+            _exit(16);
+        }
+
+        int sentinel_status = 0;
+        if (waitpid(sentinel, &sentinel_status, WNOHANG) != 0)
+        {
+            _exit(17);
+        }
+
+        close(hold[1]);
+        if ((waitpid(sentinel, &sentinel_status, 0) != sentinel) ||
+            !WIFEXITED(sentinel_status) ||
+            (WEXITSTATUS(sentinel_status) != 0))
+        {
+            _exit(18);
+        }
+
         _exit(0);
     }
-    assert_true(sentinel > 0);
+    assert_true(worker > 0);
 
-    pid_t target = fork();
-    if (target == 0)
+    /* Ensure the worker's private process group exists even if we race ahead
+     * of its setpgid(0, 0); EACCES/ESRCH after exec/exit are harmless. */
+    (void) setpgid(worker, worker);
+
+    int worker_status = 0;
+    pid_t waited;
+    do
     {
-        /* Deliberately stay in the parent's process group (no setpgid). */
-        sleep(15);
-        _exit(0);
-    }
-    assert_true(target > 0);
+        waited = waitpid(worker, &worker_status, 0);
+    } while ((waited == -1) && (errno == EINTR));
 
-    assert_int_equal(getpgid(target), getpgrp());
-    assert_int_not_equal(getpgid(target), target);
+    /* Bounded cleanup of any leftover children in worker's private group. */
+    (void) kill(-worker, SIGKILL);
 
-    SetTimeOut(1);
-    ALARM_PID = target;
-    StartTimeOutClock();
-    WaitForAlarm();
-
-    assert_true(TimeOutHasFired());
-    assert_true(TimeOutSignalledProcess());
-    ClearTimeOut();
-
-    int target_status = 0;
-    assert_int_equal(waitpid(target, &target_status, 0), target);
-    assert_true(WIFSIGNALED(target_status));
-
-    int sentinel_status = 0;
-    assert_int_equal(waitpid(sentinel, &sentinel_status, WNOHANG), 0);
-
-    kill(sentinel, SIGKILL);
-    assert_int_equal(waitpid(sentinel, &sentinel_status, 0), sentinel);
+    assert_int_equal(waited, worker);
+    assert_true(WIFEXITED(worker_status));
+    assert_int_equal(WEXITSTATUS(worker_status), 0);
 }
 
 int main()
@@ -389,7 +467,7 @@ int main()
         unit_test(test_set_leaves_the_clock_stopped),
         unit_test(test_start_runs_the_clock_once),
         unit_test(test_clear_retires_an_unstarted_clock),
-        unit_test(test_timeout_does_not_signal_sibling_when_child_not_pgrp_leader)
+        unit_test(test_timeout_non_leader_preserves_sibling)
     };
 
     PRINT_TEST_BANNER();

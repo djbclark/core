@@ -1089,7 +1089,8 @@ static void test_numbers_install_as_written(void)
     assert_true(rlist != NULL);
     assert_int_equal(list_type, CF_DATA_TYPE_STRING_LIST);
     const Rlist *rp = rlist;
-    for (size_t i = 0; i < sizeof(expected_list) / sizeof(expected_list[0]); i++)
+    const size_t n_list = sizeof(expected_list) / sizeof(expected_list[0]);
+    for (size_t i = 0; i < n_list; i++)
     {
         assert_true(rp != NULL);
         assert_string_equal(RlistScalarValue(rp), expected_list[i]);
@@ -1101,18 +1102,19 @@ static void test_numbers_install_as_written(void)
     static const struct
     {
         const char *key;
+        JsonType type;
         const char *expected;
     } container_cases[] = {
-        { "small", "0.00049" },
-        { "pi", "3.14159265" },
-        { "sci_pos", "1e5" },
-        { "sci_neg", "1e-8" },
-        { "u64", "9223372036854775808" },
-        { "ten30", "1000000000000000000000000000000" },
-        { "exp30", "1e30" },
-        { "int", "42" },
-        { "neg_zero", "-0" },
-        { "str", "hello" },
+        { "small", JSON_TYPE_REAL, "0.00049" },
+        { "pi", JSON_TYPE_REAL, "3.14159265" },
+        { "sci_pos", JSON_TYPE_REAL, "1e5" },
+        { "sci_neg", JSON_TYPE_REAL, "1e-8" },
+        { "u64", JSON_TYPE_INTEGER, "9223372036854775808" },
+        { "ten30", JSON_TYPE_INTEGER, "1000000000000000000000000000000" },
+        { "exp30", JSON_TYPE_REAL, "1e30" },
+        { "int", JSON_TYPE_INTEGER, "42" },
+        { "neg_zero", JSON_TYPE_INTEGER, "-0" },
+        { "str", JSON_TYPE_STRING, "hello" },
     };
     VarRef *ctr_ref = VarRefParse("data:variables.num_container");
     DataType ctr_type = CF_DATA_TYPE_NONE;
@@ -1127,6 +1129,7 @@ static void test_numbers_install_as_written(void)
     {
         const JsonElement *el = JsonObjectGet(ctr, container_cases[i].key);
         assert_true(el != NULL);
+        assert_int_equal(JsonGetType(el), container_cases[i].type);
         assert_string_equal(JsonPrimitiveGetAsString(el),
                             container_cases[i].expected);
     }

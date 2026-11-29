@@ -118,8 +118,8 @@ void TimeOut()
         Log(LOG_LEVEL_VERBOSE, "Time out of process %jd", (intmax_t) pid);
 
 #ifndef __MINGW32__
-        /* Must be read before GracefulTerminate(): afterwards getpgid() fails
-         * with ESRCH. */
+        /* Read before GracefulTerminate() while the child is still live; once
+         * terminated and reaped, getpgid() fails with ESRCH. */
         const pid_t pgid = getpgid(pid);
         if (pgid == -1)
         {
@@ -133,13 +133,11 @@ void TimeOut()
 
 #ifndef __MINGW32__
         /* GracefulTerminate() reaches only the process we started; its
-         * descendants keep the pipe open. Only signal the child's process
-         * group when getpgid() confirmed it is its own group leader. Using
-         * -pid (never -pgid) plus POSIX XBD 4.17 PID/PGID reuse rules
-         * guarantees we never signal the agent's own or an unrelated process
-         * group (if setpgid() did not take effect, skipping avoids a spurious
-         * ESRCH from kill(-pid) and a regression to kill(-pgid) would kill
-         * the caller's group). */
+         * descendants keep the pipe open. Verify that the child was its own
+         * process-group leader before termination, then signal -pid (never
+         * -pgid). While the unreaped child or its surviving group retains
+         * that ID (POSIX XBD 4.17), this targets only the child's group and
+         * avoids signalling the caller's or an unrelated process group. */
         if (pgid == pid)
         {
             kill(-pid, SIGKILL);
