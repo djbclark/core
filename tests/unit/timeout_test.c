@@ -436,16 +436,48 @@ static void test_timeout_non_leader_preserves_sibling(void)
      * of its setpgid(0, 0); EACCES/ESRCH after exec/exit are harmless. */
     (void) setpgid(worker, worker);
 
+    /* Wait with a monotonic deadline so a hung target cannot wedge the test.
+     * On timeout, signal -worker BEFORE reaping worker so its PID/PGID stays
+     * reserved (POSIX XBD 4.17). On normal exit (or early worker exit), the
+     * kernel closes worker's sole hold[1] fd so any remaining grandchild wakes
+     * from read() and exits without post-reap group signalling. */
+    struct timespec start;
+    assert_int_equal(clock_gettime(CLOCK_MONOTONIC, &start), 0);
+
     int worker_status = 0;
-    pid_t waited;
-    do
+    pid_t waited = 0;
+    bool timed_out = false;
+    for (;;)
     {
-        waited = waitpid(worker, &worker_status, 0);
-    } while ((waited == -1) && (errno == EINTR));
+        waited = waitpid(worker, &worker_status, WNOHANG);
+        if (waited == worker)
+        {
+            break;
+        }
+        if ((waited == -1) && (errno != EINTR))
+        {
+            break;
+        }
 
-    /* Bounded cleanup of any leftover children in worker's private group. */
-    (void) kill(-worker, SIGKILL);
+        struct timespec now;
+        assert_int_equal(clock_gettime(CLOCK_MONOTONIC, &now), 0);
+        if ((now.tv_sec - start.tv_sec) >= 20)
+        {
+            timed_out = true;
+            /* Worker is still unreaped, so its PID/PGID cannot be reused. */
+            (void) kill(-worker, SIGKILL);
+            do
+            {
+                waited = waitpid(worker, &worker_status, 0);
+            } while ((waited == -1) && (errno == EINTR));
+            break;
+        }
 
+        struct timespec pause = { .tv_sec = 0, .tv_nsec = 50 * 1000 * 1000 };
+        nanosleep(&pause, NULL);
+    }
+
+    assert_false(timed_out);
     assert_int_equal(waited, worker);
     assert_true(WIFEXITED(worker_status));
     assert_int_equal(WEXITSTATUS(worker_status), 0);
