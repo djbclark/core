@@ -84,6 +84,7 @@ cf-key/cf-key.c
 cf-monitord/cf-monitord.c
 cf-net/cf-net.c
 cf-promises/cf-promises.c
+cf-reactor/cf-reactor.c
 cf-runagent/cf-runagent.c
 cf-secret/cf-secret.c
 cf-serverd/cf-serverd-functions.c
