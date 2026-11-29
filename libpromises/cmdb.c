@@ -364,32 +364,6 @@ static bool CheckCMDBVariableValue(const char *key, const VarRef *ref,
 }
 
 /** Install a variable that CheckCMDBVariableValue() accepted. */
-||||||| b0f6da2dd
-static VarRef *GetCMDBVariableRef(const char *key)
-{
-    VarRef *ref = VarRefParse(key);
-    if (ref->ns == NULL)
-    {
-        ref->ns = xstrdup(CMDB_NAMESPACE);
-    }
-    else
-    {
-        if (ref->scope == NULL)
-        {
-            Log(LOG_LEVEL_ERR, "Invalid variable specification in CMDB data: '%s'"
-                " (bundle name has to be specified if namespace is specified)", key);
-            VarRefDestroy(ref);
-            return NULL;
-        }
-    }
-
-    if (ref->scope == NULL)
-    {
-        ref->scope = xstrdup("variables");
-    }
-    return ref;
-}
-
 static bool AddCMDBVariable(EvalContext *ctx, const char *key, const VarRef *ref,
                             JsonElement *data, StringSet *tags, const char *comment)
 {
