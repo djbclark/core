@@ -5214,7 +5214,7 @@ static FnCallResult FnCallFileStatDetails(ARG_UNUSED EvalContext *ctx,
                 }
 
                 char data[CF_BUFSIZE];
-                int datasize = lgetxattr(path, current, data, sizeof(data));
+                int datasize = lgetxattr(path, current, data, sizeof(data) - 1);
                 if (datasize < 0)
                 {
                     if (errno == ENOTSUP)
@@ -5229,6 +5229,8 @@ static FnCallResult FnCallFileStatDetails(ARG_UNUSED EvalContext *ctx,
                 }
                 else
                 {
+                  data[datasize] = '\0';
+
                   if (!StringIsPrintable(data))
                   {
                       Log(LOG_LEVEL_INFO, "Skipping extended attribute of '%s', it has non-printable data: '%s=%s'",
@@ -6323,7 +6325,8 @@ static FnCallResult FnCallFormat(EvalContext *ctx, ARG_UNUSED const Policy *poli
                     char piece[CF_BUFSIZE];
                     memset(piece, 0, CF_BUFSIZE);
 
-                    const char bad_modifiers[] = "hLqjzt";
+                    /* '*' and '$' make printf fetch arguments we never pass */
+                    const char bad_modifiers[] = "hLqjzt*$";
                     const size_t length = strlen(bad_modifiers);
                     for (size_t b = 0; b < length; b++)
                     {
@@ -6336,6 +6339,18 @@ static FnCallResult FnCallFormat(EvalContext *ctx, ARG_UNUSED const Policy *poli
                             SeqDestroy(s);
                             return FnFailure();
                         }
+                    }
+
+                    /* "%ls" would read the char * argument as wchar_t * */
+                    if (strchr(format_piece, 'l') != NULL &&
+                        (strrchr(format_piece, 's') != NULL ||
+                         strrchr(format_piece, 'S') != NULL))
+                    {
+                        Log(LOG_LEVEL_ERR, "format() does not allow modifier character 'l' in format specifier '%s'.",
+                              format_piece);
+                        BufferDestroy(buf);
+                        SeqDestroy(s);
+                        return FnFailure();
                     }
 
                     if (strrchr(format_piece, 'd') != NULL || strrchr(format_piece, 'o') != NULL || strrchr(format_piece, 'x') != NULL)
@@ -6482,7 +6497,7 @@ static FnCallResult FnCallIPRange(EvalContext *ctx, ARG_UNUSED const Policy *pol
     const char *range   = RlistScalarValue(finalargs);
     const Rlist *ifaces = finalargs->next;
 
-    if (!FuzzyMatchParse(range))
+    if (!IPRangeIsValid(range))
     {
         Log(LOG_LEVEL_VERBOSE,
             "%s(%s): argument is not a valid address range",
@@ -6494,7 +6509,7 @@ static FnCallResult FnCallIPRange(EvalContext *ctx, ARG_UNUSED const Policy *pol
          ip != NULL;
          ip = ip->next)
     {
-        if (FuzzySetMatch(range, ip->name) == 0)
+        if (IPRangeMatch(range, ip->name))
         {
             /*
              * MODE1: iprange(range)
@@ -6554,7 +6569,7 @@ static FnCallResult FnCallIsIpInSubnet(ARG_UNUSED EvalContext *ctx,
     const char *range = RlistScalarValue(finalargs);
     const Rlist *ips  = finalargs->next;
 
-    if (!FuzzyMatchParse(range))
+    if (!IPRangeIsValid(range))
     {
         Log(LOG_LEVEL_VERBOSE,
             "%s(%s): argument is not a valid address range",
@@ -6566,7 +6581,7 @@ static FnCallResult FnCallIsIpInSubnet(ARG_UNUSED EvalContext *ctx,
     {
         const char *ip_s = RlistScalarValue(ip);
 
-        if (FuzzySetMatch(range, ip_s) == 0)
+        if (IPRangeMatch(range, ip_s))
         {
             Log(LOG_LEVEL_DEBUG, "%s(%s): Match on IP '%s'",
                 fp->name, range, ip_s);
@@ -6577,6 +6592,48 @@ static FnCallResult FnCallIsIpInSubnet(ARG_UNUSED EvalContext *ctx,
     Log(LOG_LEVEL_DEBUG, "%s(%s): no match", fp->name, range);
     return FnReturnContext(false);
 }
+
+/*********************************************************************/
+
+static FnCallResult FnCallIsValidIP(ARG_UNUSED EvalContext *ctx,
+                                    ARG_UNUSED const Policy *policy,
+                                    const FnCall *fp, const Rlist *finalargs)
+{
+    assert(fp != NULL);
+
+    if (finalargs == NULL ||
+        (finalargs->next != NULL && finalargs->next->next != NULL))
+    {
+        Log(LOG_LEVEL_ERR, "Function '%s' requires one or two arguments", fp->name);
+        return FnFailure();
+    }
+
+    const char *address = RlistScalarValue(finalargs);
+    const char *version = (finalargs->next != NULL)
+        ? RlistScalarValue(finalargs->next)
+        : NULL;
+
+    if (version != NULL &&
+        !StringEqual(version, "ipv4") && !StringEqual(version, "ipv6"))
+    {
+        Log(LOG_LEVEL_ERR,
+            "Function '%s': invalid IP version '%s', expected 'ipv4' or 'ipv6'",
+            fp->name, version);
+        return FnFailure();
+    }
+
+    const bool check_ipv4 = (version == NULL || StringEqual(version, "ipv4"));
+    const bool check_ipv6 = (version == NULL || StringEqual(version, "ipv6"));
+
+    unsigned char binary[sizeof(struct in6_addr)];
+    const bool valid =
+        (check_ipv4 && inet_pton(AF_INET, address, binary) == 1) ||
+        (check_ipv6 && inet_pton(AF_INET6, address, binary) == 1);
+
+    Log(LOG_LEVEL_DEBUG, "%s(%s): %s", fp->name, address, valid ? "valid" : "invalid");
+    return FnReturnContext(valid);
+}
+
 /*********************************************************************/
 
 static FnCallResult FnCallHostRange(ARG_UNUSED EvalContext *ctx, ARG_UNUSED const Policy *policy, ARG_UNUSED const FnCall *fp, const Rlist *finalargs)
@@ -6584,12 +6641,12 @@ static FnCallResult FnCallHostRange(ARG_UNUSED EvalContext *ctx, ARG_UNUSED cons
     char *prefix = RlistScalarValue(finalargs);
     char *range = RlistScalarValue(finalargs->next);
 
-    if (!FuzzyHostParse(range))
+    if (!HostRangeIsValid(range))
     {
         return FnFailure();
     }
 
-    return FnReturnContext(FuzzyHostMatch(prefix, range, VUQNAME) == 0);
+    return FnReturnContext(HostRangeMatch(prefix, range, VUQNAME));
 }
 
 /*********************************************************************/
@@ -7624,22 +7681,24 @@ static int ParseDate(const char *input_string, time_t *out)
     strncpy(date_path, GetBinDir(), sizeof(date_path) - 1);
     JoinPaths(date_path, sizeof(date_path), "date");
 
-    char buffer[CF_BUFSIZE];
-    int n = snprintf(buffer, sizeof(buffer), "%s --date '%s' +%%s", date_path, input_string);
+    /* The input must be its own argument: inside a command string, a quote in
+     * it would end the argument and add new ones (see ArgSplitCommand()) */
+    Seq *arglist = SeqNew(3, free);
+    SeqAppend(arglist, xstrdup("--date"));
+    SeqAppend(arglist, xstrdup(input_string));
+    SeqAppend(arglist, xstrdup("+%s"));
 
-    if (n < 0 || (size_t) n >= sizeof(buffer)) {
-        Log(LOG_LEVEL_ERR, "Truncation error: input string '%.10s...' is too long (%d >= %zu)",
-            input_string, n, sizeof(buffer));
-        return -1;
-    }
-
-    FILE *fd = cf_popen(buffer, "r", true);
+    FILE *fd = cf_popensetuid(date_path, arglist, "r", CF_SAME_OWNER,
+                              CF_SAME_GROUP, NULL, NULL, false);
+    SeqDestroy(arglist);
     if (fd == NULL)
     {
-        Log(LOG_LEVEL_ERR, "Couldn't run command: '%s'", buffer);
+        Log(LOG_LEVEL_ERR, "Couldn't run '%s' for date '%s'", date_path,
+            input_string);
         return -1;
     }
 
+    char buffer[CF_BUFSIZE];
     size_t bytes_read = fread(buffer, 1, sizeof(buffer) - 1 , fd);
     buffer[bytes_read] = '\0';
 
@@ -7653,10 +7712,10 @@ static int ParseDate(const char *input_string, time_t *out)
         {
             Log(LOG_LEVEL_DEBUG, "No output read for '%s'", input_string);
         }
-        fclose(fd);
+        cf_pclose(fd);
         return -1;
     }
-    fclose(fd);
+    cf_pclose(fd);
 
     long time_value;
     int ret = StringToLong(buffer, &time_value);
@@ -9170,8 +9229,26 @@ static char *StringReplaceWithLists(const char *input_string, JsonElement *match
     const size_t len = JsonLength(match_list);
     for (size_t i = 0; i < len; i++)
     {
-        const char *m = JsonPrimitiveGetAsString(JsonAt(match_list, i));
-        const char *s = JsonPrimitiveGetAsString(JsonAt(substitute_list, i));
+        JsonElement *match_el = JsonAt(match_list, i);
+        JsonElement *substitute_el = JsonAt(substitute_list, i);
+
+        /* The elements must be primitives. JsonPrimitiveGetAsString() returns
+         * the aliased container pointer for a nested array or object, which is
+         * then used as a C string. */
+        if (JsonGetElementType(match_el) != JSON_ELEMENT_TYPE_PRIMITIVE ||
+            JsonGetElementType(substitute_el) != JSON_ELEMENT_TYPE_PRIMITIVE)
+        {
+            Log(LOG_LEVEL_ERR,
+                "Failed to replace with function '%s', string: '%s': "
+                "match and substitute lists must contain only strings "
+                "(non-string element at index %zu)",
+                fp->name, input_string, i);
+            free(ret);
+            return NULL;
+        }
+
+        const char *m = JsonPrimitiveGetAsString(match_el);
+        const char *s = JsonPrimitiveGetAsString(substitute_el);
 
         char *next = SearchAndReplace(ret, m, s);
         free(ret);
@@ -11104,6 +11181,13 @@ static const FnCallArg IPRANGE_ARGS[] =
     {NULL, CF_DATA_TYPE_NONE, NULL}
 };
 
+static const FnCallArg ISVALIDIP_ARGS[] =
+{
+    {CF_ANYSTRING, CF_DATA_TYPE_STRING, "String to validate as an IP address"},
+    {"ipv4,ipv6", CF_DATA_TYPE_OPTION, "Only accept this IP version"},
+    {NULL, CF_DATA_TYPE_NONE, NULL}
+};
+
 static const FnCallArg IRANGE_ARGS[] =
 {
     {CF_INTRANGE, CF_DATA_TYPE_INT, "Integer start of range"},
@@ -12010,6 +12094,8 @@ const FnCallType CF_FNCALL_TYPES[] =
                   FNCALL_OPTION_VARARG, FNCALL_CATEGORY_COMM, SYNTAX_STATUS_NORMAL, ARGC(1, -1)),
     FnCallTypeNew("isipinsubnet", CF_DATA_TYPE_CONTEXT, IPRANGE_ARGS, &FnCallIsIpInSubnet, "True if an IP address specified in arg2, arg3, ... lies in the range of IP addresses specified in arg1",
                   FNCALL_OPTION_VARARG, FNCALL_CATEGORY_COMM, SYNTAX_STATUS_NORMAL, ARGC(1, -1)),
+    FnCallTypeNew("isvalidip", CF_DATA_TYPE_CONTEXT, ISVALIDIP_ARGS, &FnCallIsValidIP, "True if arg1 is a valid IPv4 or IPv6 address (only the IP version arg2, if given)",
+                  FNCALL_OPTION_VARARG, FNCALL_CATEGORY_COMM, SYNTAX_STATUS_NORMAL, ARGC(1, 2)),
     FnCallTypeNew("irange", CF_DATA_TYPE_INT_RANGE, IRANGE_ARGS, &FnCallIRange, "Define a range of integer values for cfengine internal use",
                   FNCALL_OPTION_NONE, FNCALL_CATEGORY_DATA, SYNTAX_STATUS_NORMAL, DEFAULT_ARGC),
     FnCallTypeNew("isconnectable", CF_DATA_TYPE_CONTEXT, ISCONNECTABLE_ARGS, &FnCallIsConnectable, "Check if a port is connectable",

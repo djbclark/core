@@ -818,6 +818,31 @@ static inline char *GetPkgOperationMsg(ChrootPkgOperationCode op, const char *pk
     return msg;
 }
 
+static bool PkgRecordShouldBeReplaced(const PkgOperationRecord *prev_record,
+                                      const char *new_ver)
+{
+    if (prev_record == NULL)
+    {
+        /* Nothing recorded yet */
+        return true;
+    }
+
+    if (NULL_OR_EMPTY(new_ver))
+    {
+        /* An unversioned record never replaces an existing one */
+        return false;
+    }
+
+    if (NULL_OR_EMPTY(prev_record->pkg_ver))
+    {
+        /* A versioned record is more specific than an unversioned one */
+        return true;
+    }
+
+    /* Both are versioned, keep the higher version */
+    return PkgVersionIsGreater(new_ver, prev_record->pkg_ver);
+}
+
 static void PrintPkgOperations(Map *pkg_ops, ChrootPkgOperationCode op)
 {
     assert(pkg_ops != NULL);
@@ -947,10 +972,7 @@ static bool CollectPkgOperations(Map **installed_out, Map **removed_out)
             MapRemove(removed, name_arch);
 
             PkgOperationRecord *prev_record = MapGet(installed, name_arch);
-            if ((prev_record == NULL) ||
-                (NULL_OR_EMPTY(prev_record->pkg_ver) && !NULL_OR_EMPTY(pkg_ver)) ||
-                (!NULL_OR_EMPTY(pkg_ver) && !NULL_OR_EMPTY(prev_record->pkg_ver) &&
-                 PkgVersionIsGreater(pkg_ver, prev_record->pkg_ver)))
+            if (PkgRecordShouldBeReplaced(prev_record, pkg_ver))
             {
                 PkgOperationRecord *record =
                     PkgOperationRecordNew(pkg_name, pkg_arch, pkg_ver);

@@ -36,18 +36,13 @@
 #include <class.h>              /* Class */
 #include <files_names.h>        /* JoinPaths() */
 
+#include <host_data.h>
 #include <cmdb.h>
 
 #define HOST_SPECIFIC_DATA_FILE "host_specific.json"
 #define HOST_SPECIFIC_DATA_MAX_SIZE (5 * 1024 * 1024) /* maximum size of the host-specific.json file */
 
 #define CMDB_NAMESPACE "data"
-#define CMDB_VARIABLES_TAGS "tags"
-#define CMDB_VARIABLES_DATA "value"
-#define CMDB_CLASSES_TAGS "tags"
-#define CMDB_CLASSES_CLASS_EXPRESSIONS "class_expressions"
-#define CMDB_CLASSES_REGULAR_EXPRESSIONS "regular_expressions"
-#define CMDB_COMMENT_KEY "comment"
 
 #ifdef TEST_UNIT_TEST
 /**
@@ -93,11 +88,6 @@ static JsonElement *ReadJsonFileMode(const char *filename, LogLevel log_level,
     }
 
     return doc;
-}
-
-JsonElement *ReadJsonFile(const char *filename, LogLevel log_level, size_t size_max)
-{
-    return ReadJsonFileMode(filename, log_level, size_max, false);
 }
 
 /* What made the unexpanded-variable walk below stop: exactly one of these is
@@ -374,6 +364,32 @@ static bool CheckCMDBVariableValue(const char *key, const VarRef *ref,
 }
 
 /** Install a variable that CheckCMDBVariableValue() accepted. */
+||||||| b0f6da2dd
+static VarRef *GetCMDBVariableRef(const char *key)
+{
+    VarRef *ref = VarRefParse(key);
+    if (ref->ns == NULL)
+    {
+        ref->ns = xstrdup(CMDB_NAMESPACE);
+    }
+    else
+    {
+        if (ref->scope == NULL)
+        {
+            Log(LOG_LEVEL_ERR, "Invalid variable specification in CMDB data: '%s'"
+                " (bundle name has to be specified if namespace is specified)", key);
+            VarRefDestroy(ref);
+            return NULL;
+        }
+    }
+
+    if (ref->scope == NULL)
+    {
+        ref->scope = xstrdup("variables");
+    }
+    return ref;
+}
+
 static bool AddCMDBVariable(EvalContext *ctx, const char *key, const VarRef *ref,
                             JsonElement *data, StringSet *tags, const char *comment)
 {
@@ -625,11 +641,11 @@ static bool PrepareCMDBVars(JsonElement *vars, const char *file_path,
  * Read the tags of an entry; *valid is cleared if they are malformed. The
  * returned set is never NULL and always has default_tag in it.
  */
-static StringSet *GetTagsFromJsonTags(const char *item_type,
-                                      const char *key,
-                                      const JsonElement *json_tags,
-                                      const char *default_tag,
-                                      bool *valid)
+static StringSet *GetCMDBTagsFromJsonTags(const char *item_type,
+                                          const char *key,
+                                          const JsonElement *json_tags,
+                                          const char *default_tag,
+                                          bool *valid)
 {
     StringSet *tags = NULL;
     if (JSON_NOT_NULL(json_tags))
@@ -672,7 +688,7 @@ static inline const char *GetCMDBComment(const char *item_type, const char *iden
 {
     assert(JsonGetType(json_object) == JSON_TYPE_OBJECT);
 
-    JsonElement *json_comment = JsonObjectGet(json_object, CMDB_COMMENT_KEY);
+    JsonElement *json_comment = JsonObjectGet(json_object, JSON_DATA_KEY_COMMENT);
     if (NULL_JSON(json_comment))
     {
         return NULL;
@@ -761,9 +777,9 @@ static bool PrepareCMDBVariables(JsonElement *variables, const char *file_path,
         if (JsonGetType(var_info) == JSON_TYPE_OBJECT)
         {
             const char *const allowed_var_keys[] = {
-                CMDB_VARIABLES_DATA,
-                CMDB_VARIABLES_TAGS,
-                CMDB_COMMENT_KEY,
+                JSON_DATA_KEY_VALUE,
+                JSON_DATA_KEY_TAGS,
+                JSON_DATA_KEY_COMMENT,
                 NULL
             };
             if (!CheckCMDBMetadataKeys(var_info, "variable", key,
@@ -773,7 +789,7 @@ static bool PrepareCMDBVariables(JsonElement *variables, const char *file_path,
                 entry_valid = false;
             }
 
-            data = JsonObjectGet(var_info, CMDB_VARIABLES_DATA);
+            data = JsonObjectGet(var_info, JSON_DATA_KEY_VALUE);
 
             if (data == NULL)
             {
@@ -783,15 +799,15 @@ static bool PrepareCMDBVariables(JsonElement *variables, const char *file_path,
                 continue;
             }
 
-            JsonElement *json_tags = JsonObjectGet(var_info, CMDB_VARIABLES_TAGS);
-            tags = GetTagsFromJsonTags("variable", key, json_tags, CMDB_SOURCE_TAG, &entry_valid);
+            JsonElement *json_tags = JsonObjectGet(var_info, JSON_DATA_KEY_TAGS);
+            tags = GetCMDBTagsFromJsonTags("variable", key, json_tags, CMDB_SOURCE_TAG, &entry_valid);
             comment = GetCMDBComment("variable", key, var_info, &entry_valid);
         }
         else
         {
             // Just a bare value, like in "vars", no metadata
             data = var_info;
-            tags = GetTagsFromJsonTags("variable", key, NULL, CMDB_SOURCE_TAG, &entry_valid);
+            tags = GetCMDBTagsFromJsonTags("variable", key, NULL, CMDB_SOURCE_TAG, &entry_valid);
         }
 
         assert(tags != NULL);
@@ -986,10 +1002,10 @@ static bool PrepareCMDBClasses(JsonElement *classes, const char *file_path,
         {
             bool entry_valid = true;
             const char *const allowed_class_keys[] = {
-                CMDB_CLASSES_CLASS_EXPRESSIONS,
-                CMDB_CLASSES_REGULAR_EXPRESSIONS,
-                CMDB_CLASSES_TAGS,
-                CMDB_COMMENT_KEY,
+                JSON_DATA_KEY_CLASS_EXPRESSIONS,
+                JSON_DATA_KEY_REGULAR_EXPRESSIONS,
+                JSON_DATA_KEY_TAGS,
+                JSON_DATA_KEY_COMMENT,
                 NULL
             };
             if (!CheckCMDBMetadataKeys(
@@ -999,9 +1015,9 @@ static bool PrepareCMDBClasses(JsonElement *classes, const char *file_path,
                 entry_valid = false;
             }
 
-            const JsonElement *class_exprs = JsonObjectGet(data, CMDB_CLASSES_CLASS_EXPRESSIONS);
-            const JsonElement *reg_exprs = JsonObjectGet(data, CMDB_CLASSES_REGULAR_EXPRESSIONS);
-            const JsonElement *json_tags = JsonObjectGet(data, CMDB_CLASSES_TAGS);
+            const JsonElement *class_exprs = JsonObjectGet(data, JSON_DATA_KEY_CLASS_EXPRESSIONS);
+            const JsonElement *reg_exprs = JsonObjectGet(data, JSON_DATA_KEY_REGULAR_EXPRESSIONS);
+            const JsonElement *json_tags = JsonObjectGet(data, JSON_DATA_KEY_TAGS);
 
             if (JSON_NOT_NULL(class_exprs) &&
                 !CheckCMDBRuleArray(class_exprs, "any::"))
@@ -1022,7 +1038,7 @@ static bool PrepareCMDBClasses(JsonElement *classes, const char *file_path,
                 continue;
             }
 
-            tags = GetTagsFromJsonTags("class", key, json_tags, CMDB_SOURCE_TAG, &entry_valid);
+            tags = GetCMDBTagsFromJsonTags("class", key, json_tags, CMDB_SOURCE_TAG, &entry_valid);
             comment = GetCMDBComment("class", key, data, &entry_valid);
             if (!entry_valid)
             {
