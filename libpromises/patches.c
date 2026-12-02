@@ -33,10 +33,7 @@
 #include <cf3.defs.h>
 
 #include <audit.h>
-
-#ifdef __ANDROID__
-#  include <file_lib.h>    /* File_Copy() */
-#endif
+#include <file_lib.h>    /* File_Copy() */
 
 static char *cf_format_strtimestamp(struct tm *tm, char *buf);
 
@@ -183,13 +180,15 @@ static char *cf_format_strtimestamp(struct tm *tm, char *buf)
 
 /*******************************************************************/
 
-bool LinkOrCopy(const char *from, const char *to, int sym)
-/**
- *  Creates symlink to file on platforms supporting it, copies on
- *  others.
- **/
+static bool LinkFallbackErrno(int err)
 {
+    return (err == EPERM || err == EACCES || err == EOPNOTSUPP ||
+            err == ENOSYS || err == EXDEV);
+}
 
+bool LinkOrCopyWithFallback(const char *from, const char *to, int sym,
+                            bool copy_on_unsupported)
+{
 #ifdef __MINGW32__                    // only copy on Windows for now
 
     if (!CopyFile(from, to, TRUE))
@@ -197,26 +196,33 @@ bool LinkOrCopy(const char *from, const char *to, int sym)
         return false;
     }
 
-#elif __ANDROID__    /* link() not supported on ANDROID platform */
-    return File_Copy(from, to);
 #else /* !__MINGW32__ */
 
-    if (sym)
+    int rc = sym ? symlink(from, to) : link(from, to);
+    if (rc != 0)
     {
-        if (symlink(from, to) == -1)
+        if (copy_on_unsupported && LinkFallbackErrno(errno))
         {
-            return false;
+            return File_Copy(from, to);
         }
-    }
-    else                        // hardlink
-    {
-        if (link(from, to) == -1)
-        {
-            return false;
-        }
+        return false;
     }
 
 #endif /* !__MINGW32__ */
 
     return true;
+}
+
+bool LinkOrCopy(const char *from, const char *to, int sym)
+/**
+ *  Creates symlink to file on platforms supporting it, copies on
+ *  others. On Android, attempts link creation first and falls back to
+ *  copying when the filesystem refuses links.
+ **/
+{
+#ifdef __ANDROID__
+    return LinkOrCopyWithFallback(from, to, sym, true);
+#else
+    return LinkOrCopyWithFallback(from, to, sym, false);
+#endif
 }

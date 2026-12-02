@@ -18,6 +18,7 @@ if [ -n "$TERMUX_VERSION" ] || [ "$ID" = "alpine" ]; then
     OPTS="$OPTS --without-pam"
 fi
 if [ -n "$TERMUX_VERSION" ]; then
+    export CPPFLAGS="${CPPFLAGS:+$CPPFLAGS }-D__TERMUX__"
     export LDFLAGS+=" -landroid-glob"
     OPTS="$OPTS --prefix=$PREFIX\
       --with-workdir=$PREFIX/var/lib/cfengine \

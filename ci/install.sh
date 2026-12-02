@@ -18,4 +18,8 @@ if [ ! -n "$TERMUX_VERSION" ]; then
 fi
 
 $GAINROOT make install
-$GAINROOT /var/cfengine/bin/cf-key # to generate the hostkey
+if [ -n "$TERMUX_VERSION" ]; then
+    "${PREFIX:-/var/cfengine}/bin/cf-key" # to generate the hostkey
+else
+    $GAINROOT /var/cfengine/bin/cf-key # to generate the hostkey
+fi
