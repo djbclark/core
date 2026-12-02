@@ -67,6 +67,7 @@ extern const char *const VPSOPTS[PLATFORM_CONTEXT_MAX];
 extern const char *const VFSTAB[PLATFORM_CONTEXT_MAX];
 
 #ifndef _WIN32
+bool IsExecutablePsCommandString(const char *cmd);
 const char *ResolveTermuxPsCommand(const char *compiled_bindir,
                                    const char *env_prefix,
                                    uid_t euid,

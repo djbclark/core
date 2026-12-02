@@ -168,7 +168,7 @@ static bool IsRootOwnedNonWritable(const char *path)
     return (st.st_uid == 0 && (st.st_mode & (S_IWGRP | S_IWOTH)) == 0);
 }
 
-static bool IsExecutableCommandString(const char *cmd)
+bool IsExecutablePsCommandString(const char *cmd)
 {
     if (cmd == NULL || cmd[0] == '\0')
     {
@@ -236,7 +236,7 @@ const char *ResolveTermuxPsCommand(const char *compiled_bindir,
         }
     }
 
-    if (IsExecutableCommandString(default_ps))
+    if (IsExecutablePsCommandString(default_ps))
     {
         return default_ps;
     }

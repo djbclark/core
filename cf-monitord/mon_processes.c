@@ -82,6 +82,7 @@ static bool GatherProcessUsers(Item **userList, int *userListSz, int *numRootPro
                           GetPsCommand(psbin, sizeof(psbin)), VPSOPTS[VPSHARDCLASS]);
     if (ps_len < 0 || (size_t) ps_len >= sizeof(pscomm))
     {
+        Log(LOG_LEVEL_ERR, "Process table command exceeds buffer limit");
         return false;
     }
 

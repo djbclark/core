@@ -86,10 +86,17 @@ static void test_resolve_termux_ps_command(void)
     create_exec_ps_stub(busybox_bin);
     create_exec_ps_stub(default_ps);
 
-    /* 1. Compile-time bindir wins when executable (and root-owned in container) */
-    const char *res = ResolveTermuxPsCommand(bindir, env_prefix, 0, default_ps,
+    /* 1. Compile-time bindir wins for current user; root refuses non-root-owned bindir */
+    const char *res = ResolveTermuxPsCommand(bindir, env_prefix, getuid(), default_ps,
                                              buf, sizeof(buf));
     assert_string_equal(res, bindir_ps);
+
+    if (getuid() != 0)
+    {
+        res = ResolveTermuxPsCommand(bindir, env_prefix, 0, default_ps,
+                                     buf, sizeof(buf));
+        assert_string_equal(res, default_ps);
+    }
 
     /* 2. World-writable bindir dir is rejected when running as euid 0 */
     if (getuid() == 0)
@@ -140,6 +147,9 @@ static void test_resolve_termux_ps_command(void)
     }
 
     /* 5. Multi-word default command (e.g. "/system/xbin/busybox ps") tests word0 */
+    assert_true(IsExecutablePsCommandString(busybox_cmd));
+    assert_false(IsExecutablePsCommandString("/nonexistent/busybox ps"));
+    assert_false(IsExecutablePsCommandString("   "));
     res = ResolveTermuxPsCommand(NULL, NULL, 0, busybox_cmd, buf, sizeof(buf));
     assert_string_equal(res, busybox_cmd);
 
