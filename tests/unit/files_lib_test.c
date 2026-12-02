@@ -3,6 +3,7 @@
 #include <cf3.defs.h>
 #include <files_lib.h>
 #include <misc_lib.h>                                          /* xsnprintf */
+#include <prototypes3.h>                                      /* LinkOrCopy */
 
 
 #define FILE_CONTENTS "8aysd9a8ydhsdkjnaldn12lk\njndl1jndljewnbfdhwjebfkjhbnkjdn1lkdjn1lkjn38aysd9a8ydhsdkjnaldn12lkjndl1jndljewnbfdhwjebfkjhbnkjdn1lkdjn1lkjn38aysd9a8ydhsdkjnaldn12lkjndl1jndljewnbfdhwjebfkjhbnkjdn1lkdjn1lkjn38aysd9a8ydhsdkjnaldn12lkjndl1jndljewnbfdhwjebfkjhbnkjdn1lkdjn1lkjn38aysd9a8ydhsdkjnaldn12lkjndl1jndljew\nnbfdhwjebfkjhbnkjdn1lkdjn1lkjn38aysd9a8ydhsdkjnaldn12lkjndl1jndljewnbfdhwjebfkjhbnkjdn1lkdjn1l\rkjn38aysd9a8ydhsdkjnaldn12lkjndl1jndljewnbfdhwjebfkjhbnkjdn1lkdjn1\r\nlkjn38aysd9a8ydhsdkjnaldn12lkjndl1jndljewnbfdhwjebfkjhbnkjdn1lkdjn1lkjn38aysd9a8ydhsdkjnaldn12lkjndl1jndljewnbfdhwjebfkjhbnkjdn1lkdjn1lkjn3"
@@ -107,6 +108,70 @@ void test_file_read_invalid(void)
     assert_false(w);
 }
 
+void test_link_or_copy_symlink_and_hardlink(void)
+{
+    struct stat src_st, sym_st, hard_st;
+    assert_int_equal(lstat(FILE_NAME, &src_st), 0);
+
+    char sym_dst[CF_BUFSIZE];
+    char hard_dst[CF_BUFSIZE];
+    xsnprintf(sym_dst, sizeof(sym_dst), "%s/sym_dst", CFWORKDIR);
+    xsnprintf(hard_dst, sizeof(hard_dst), "%s/hard_dst", CFWORKDIR);
+
+    assert_true(LinkOrCopy(FILE_NAME, sym_dst, true));
+    assert_int_equal(lstat(sym_dst, &sym_st), 0);
+    assert_true(S_ISLNK(sym_st.st_mode));
+
+    assert_true(LinkOrCopy(FILE_NAME, hard_dst, false));
+    assert_int_equal(lstat(hard_dst, &hard_st), 0);
+    assert_true(S_ISREG(hard_st.st_mode));
+    assert_int_equal(hard_st.st_ino, src_st.st_ino);
+
+    unlink(sym_dst);
+    unlink(hard_dst);
+}
+
+void test_link_or_copy_fallback(void)
+{
+    char missing_src[CF_BUFSIZE];
+    char dst[CF_BUFSIZE];
+    xsnprintf(missing_src, sizeof(missing_src), "%s/no_such_src", CFWORKDIR);
+    xsnprintf(dst, sizeof(dst), "%s/missing_dst", CFWORKDIR);
+
+    assert_false(LinkOrCopyWithFallback(missing_src, dst, false, true));
+    assert_false(LinkOrCopyWithFallback(FILE_NAME, FILE_NAME_EMPTY, true, true));
+
+    struct stat empty_st;
+    assert_int_equal(lstat(FILE_NAME_EMPTY, &empty_st), 0);
+    assert_true(S_ISREG(empty_st.st_mode));
+
+    struct stat src_st, shm_st;
+    if (stat(FILE_NAME, &src_st) == 0
+        && stat("/dev/shm", &shm_st) == 0
+        && S_ISDIR(shm_st.st_mode)
+        && src_st.st_dev != shm_st.st_dev)
+    {
+        char shm_dir[] = "/dev/shm/cf_linkorcopy_XXXXXX";
+        if (mkdtemp(shm_dir) != NULL)
+        {
+            char xdev_dst[CF_BUFSIZE];
+            xsnprintf(xdev_dst, sizeof(xdev_dst), "%s/copied", shm_dir);
+
+            assert_false(LinkOrCopyWithFallback(FILE_NAME, xdev_dst, false, false));
+            assert_true(LinkOrCopyWithFallback(FILE_NAME, xdev_dst, false, true));
+
+            struct stat copy_st;
+            assert_int_equal(lstat(xdev_dst, &copy_st), 0);
+            assert_true(S_ISREG(copy_st.st_mode));
+            assert_true(copy_st.st_ino != src_st.st_ino);
+            assert_int_equal(copy_st.st_size, src_st.st_size);
+
+            unlink(xdev_dst);
+            rmdir(shm_dir);
+        }
+    }
+}
+
 int main()
 {
     PRINT_TEST_BANNER();
@@ -119,6 +184,8 @@ int main()
             unit_test(test_file_read_truncate),
             unit_test(test_file_read_empty),
             unit_test(test_file_read_invalid),
+            unit_test(test_link_or_copy_symlink_and_hardlink),
+            unit_test(test_link_or_copy_fallback),
         };
 
     int ret = run_tests(tests);
