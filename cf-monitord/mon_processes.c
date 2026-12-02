@@ -78,8 +78,12 @@ static bool GatherProcessUsers(Item **userList, int *userListSz, int *numRootPro
 {
     char pscomm[CF_BUFSIZE];
     char psbin[CF_BUFSIZE];
-    xsnprintf(pscomm, sizeof(pscomm), "%s %s",
-              GetPsCommand(psbin, sizeof(psbin)), VPSOPTS[VPSHARDCLASS]);
+    int ps_len = snprintf(pscomm, sizeof(pscomm), "%s %s",
+                          GetPsCommand(psbin, sizeof(psbin)), VPSOPTS[VPSHARDCLASS]);
+    if (ps_len < 0 || (size_t) ps_len >= sizeof(pscomm))
+    {
+        return false;
+    }
 
     FILE *pp;
     if ((pp = cf_popen(pscomm, "r", true)) == NULL)

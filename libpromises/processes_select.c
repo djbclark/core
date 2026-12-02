@@ -1685,7 +1685,7 @@ static inline void ApplyPlatformExtraTable(ARG_UNUSED char **names, ARG_UNUSED c
 bool LoadProcessTable()
 {
     FILE *prp;
-    char pscomm[CF_MAXLINKSIZE];
+    char pscomm[CF_BUFSIZE];
     Item *rootprocs = NULL;
     Item *otherprocs = NULL;
 
@@ -1703,8 +1703,13 @@ bool LoadProcessTable()
     const char *psopts = GetProcessOptions();
 
     char psbin[CF_BUFSIZE];
-    snprintf(pscomm, CF_MAXLINKSIZE, "%s %s",
-             GetPsCommand(psbin, sizeof(psbin)), psopts);
+    int ps_len = snprintf(pscomm, sizeof(pscomm), "%s %s",
+                          GetPsCommand(psbin, sizeof(psbin)), psopts);
+    if (ps_len < 0 || (size_t) ps_len >= sizeof(pscomm))
+    {
+        Log(LOG_LEVEL_ERR, "Process table command exceeds buffer limit");
+        return false;
+    }
 
     Log(LOG_LEVEL_VERBOSE, "Observe process table with %s", pscomm);
 

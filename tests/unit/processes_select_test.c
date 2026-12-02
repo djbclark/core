@@ -54,6 +54,11 @@ static void test_resolve_termux_ps_command(void)
     char env_prefix[CF_BUFSIZE];
     char env_bin[CF_BUFSIZE];
     char env_ps[CF_BUFSIZE];
+    char space_prefix[CF_BUFSIZE];
+    char space_bin[CF_BUFSIZE];
+    char space_ps[CF_BUFSIZE];
+    char busybox_bin[CF_BUFSIZE];
+    char busybox_cmd[CF_BUFSIZE];
     char default_ps[CF_BUFSIZE];
     char buf[CF_BUFSIZE];
 
@@ -62,22 +67,41 @@ static void test_resolve_termux_ps_command(void)
     xsnprintf(env_prefix, sizeof(env_prefix), "%s/prefix", root);
     xsnprintf(env_bin, sizeof(env_bin), "%s/bin", env_prefix);
     xsnprintf(env_ps, sizeof(env_ps), "%s/ps", env_bin);
+    xsnprintf(space_prefix, sizeof(space_prefix), "%s/with space", root);
+    xsnprintf(space_bin, sizeof(space_bin), "%s/bin", space_prefix);
+    xsnprintf(space_ps, sizeof(space_ps), "%s/ps", space_bin);
+    xsnprintf(busybox_bin, sizeof(busybox_bin), "%s/busybox", root);
+    xsnprintf(busybox_cmd, sizeof(busybox_cmd), "%s ps", busybox_bin);
     xsnprintf(default_ps, sizeof(default_ps), "%s/default_ps", root);
 
     assert_int_equal(mkdir(bindir, 0755), 0);
     assert_int_equal(mkdir(env_prefix, 0755), 0);
     assert_int_equal(mkdir(env_bin, 0755), 0);
+    assert_int_equal(mkdir(space_prefix, 0755), 0);
+    assert_int_equal(mkdir(space_bin, 0755), 0);
 
     create_exec_ps_stub(bindir_ps);
     create_exec_ps_stub(env_ps);
+    create_exec_ps_stub(space_ps);
+    create_exec_ps_stub(busybox_bin);
     create_exec_ps_stub(default_ps);
 
-    /* 1. Compile-time bindir takes precedence over env_prefix even as root */
+    /* 1. Compile-time bindir wins when executable (and root-owned in container) */
     const char *res = ResolveTermuxPsCommand(bindir, env_prefix, 0, default_ps,
                                              buf, sizeof(buf));
     assert_string_equal(res, bindir_ps);
 
-    /* 2. Remove bindir/ps; non-root accepts valid env_prefix/bin/ps */
+    /* 2. World-writable bindir dir is rejected when running as euid 0 */
+    if (getuid() == 0)
+    {
+        assert_int_equal(chmod(bindir, 0777), 0);
+        res = ResolveTermuxPsCommand(bindir, NULL, 0, default_ps,
+                                     buf, sizeof(buf));
+        assert_string_equal(res, default_ps);
+        assert_int_equal(chmod(bindir, 0755), 0);
+    }
+
+    /* 3. Remove bindir/ps; non-root accepts valid env_prefix/bin/ps */
     unlink(bindir_ps);
     res = ResolveTermuxPsCommand(bindir, env_prefix, 1000, default_ps,
                                  buf, sizeof(buf));
@@ -86,22 +110,44 @@ static void test_resolve_termux_ps_command(void)
         assert_string_equal(res, env_ps);
     }
 
-    /* 3. Root ignores untrusted env_prefix; traversal/spaces rejected too */
+    /* 4. Root ignores untrusted env_prefix; traversal & whitespace paths rejected even if resolving to real stub */
+    const bool has_system_termux = (access("/data/data/com.termux/files/usr/bin/ps", X_OK) == 0);
     res = ResolveTermuxPsCommand(NULL, env_prefix, 0, default_ps,
                                  buf, sizeof(buf));
-    assert_string_not_equal(res, env_ps);
+    assert_string_equal(res, default_ps);
 
     char trav_prefix[CF_BUFSIZE];
-    xsnprintf(trav_prefix, sizeof(trav_prefix), "%s/../prefix", root);
+    xsnprintf(trav_prefix, sizeof(trav_prefix), "%s/bindir/../prefix", root);
     res = ResolveTermuxPsCommand(NULL, trav_prefix, 1000, default_ps,
                                  buf, sizeof(buf));
-    assert_string_not_equal(res, env_ps);
+    if (!has_system_termux)
+    {
+        assert_string_equal(res, default_ps);
+    }
+
+    res = ResolveTermuxPsCommand(NULL, space_prefix, 1000, default_ps,
+                                 buf, sizeof(buf));
+    if (!has_system_termux)
+    {
+        assert_string_equal(res, default_ps);
+    }
 
     res = ResolveTermuxPsCommand(NULL, "relative/prefix", 1000, default_ps,
                                  buf, sizeof(buf));
-    assert_string_not_equal(res, env_ps);
+    if (!has_system_termux)
+    {
+        assert_string_equal(res, default_ps);
+    }
+
+    /* 5. Multi-word default command (e.g. "/system/xbin/busybox ps") tests word0 */
+    res = ResolveTermuxPsCommand(NULL, NULL, 0, busybox_cmd, buf, sizeof(buf));
+    assert_string_equal(res, busybox_cmd);
 
     unlink(default_ps);
+    unlink(busybox_bin);
+    unlink(space_ps);
+    rmdir(space_bin);
+    rmdir(space_prefix);
     unlink(env_ps);
     rmdir(env_bin);
     rmdir(env_prefix);

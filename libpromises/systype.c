@@ -153,8 +153,38 @@ const char *const VFSTAB[] =
 static bool IsSafeAbsolutePsDir(const char *dir)
 {
     return (dir != NULL && dir[0] == '/' &&
+            strlen(dir) < 256 &&
             strstr(dir, "..") == NULL &&
-            strpbrk(dir, " \t\r\n") == NULL);
+            strpbrk(dir, " \t\r\n'\"\\") == NULL);
+}
+
+static bool IsRootOwnedNonWritable(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0)
+    {
+        return false;
+    }
+    return (st.st_uid == 0 && (st.st_mode & (S_IWGRP | S_IWOTH)) == 0);
+}
+
+static bool IsExecutableCommandString(const char *cmd)
+{
+    if (cmd == NULL || cmd[0] == '\0')
+    {
+        return false;
+    }
+
+    size_t word_len = strcspn(cmd, " \t\r\n");
+    if (word_len == 0 || word_len >= PATH_MAX)
+    {
+        return false;
+    }
+
+    char bin_path[PATH_MAX];
+    memcpy(bin_path, cmd, word_len);
+    bin_path[word_len] = '\0';
+    return (access(bin_path, X_OK) == 0);
 }
 
 const char *ResolveTermuxPsCommand(const char *compiled_bindir,
@@ -173,26 +203,40 @@ const char *ResolveTermuxPsCommand(const char *compiled_bindir,
         int n = snprintf(buf, buf_size, "%s/ps", compiled_bindir);
         if (n > 0 && (size_t) n < buf_size && access(buf, X_OK) == 0)
         {
-            return buf;
+# ifndef __TERMUX__
+            if (euid == 0 &&
+                (!IsRootOwnedNonWritable(compiled_bindir) ||
+                 !IsRootOwnedNonWritable(buf)))
+            {
+                /* Never run a non-root-owned binary as root */
+            }
+            else
+# endif
+            {
+                return buf;
+            }
         }
     }
 
-    static const char termux_ps[] = "/data/data/com.termux/files/usr/bin/ps";
-    if (access(termux_ps, X_OK) == 0)
+    if (euid != 0)
     {
-        return termux_ps;
-    }
-
-    if (euid != 0 && IsSafeAbsolutePsDir(env_prefix))
-    {
-        int n = snprintf(buf, buf_size, "%s/bin/ps", env_prefix);
-        if (n > 0 && (size_t) n < buf_size && access(buf, X_OK) == 0)
+        static const char termux_ps[] = "/data/data/com.termux/files/usr/bin/ps";
+        if (access(termux_ps, X_OK) == 0)
         {
-            return buf;
+            return termux_ps;
+        }
+
+        if (IsSafeAbsolutePsDir(env_prefix))
+        {
+            int n = snprintf(buf, buf_size, "%s/bin/ps", env_prefix);
+            if (n > 0 && (size_t) n < buf_size && access(buf, X_OK) == 0)
+            {
+                return buf;
+            }
         }
     }
 
-    if (default_ps != NULL && access(default_ps, X_OK) == 0)
+    if (IsExecutableCommandString(default_ps))
     {
         return default_ps;
     }
@@ -207,7 +251,8 @@ const char *ResolveTermuxPsCommand(const char *compiled_bindir,
 
 const char *GetPsCommand(char *buf, size_t buf_size)
 {
-# if defined(__TERMUX__) || defined(__ANDROID__)
+# ifdef __ANDROID__
+    /* __TERMUX__ implies __ANDROID__ on Termux toolchains */
 #  ifdef BINDIR
     const char *compiled_bindir = BINDIR;
 #  else
