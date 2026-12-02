@@ -141,6 +141,10 @@ void test_link_or_copy_fallback(void)
     assert_false(LinkOrCopyWithFallback(missing_src, dst, false, true));
     assert_false(LinkOrCopyWithFallback(FILE_NAME, FILE_NAME_EMPTY, true, true));
 
+    struct stat empty_st;
+    assert_int_equal(lstat(FILE_NAME_EMPTY, &empty_st), 0);
+    assert_true(S_ISREG(empty_st.st_mode));
+
     struct stat src_st, shm_st;
     if (stat(FILE_NAME, &src_st) == 0
         && stat("/dev/shm", &shm_st) == 0

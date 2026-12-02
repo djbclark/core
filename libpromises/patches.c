@@ -180,16 +180,12 @@ static char *cf_format_strtimestamp(struct tm *tm, char *buf)
 
 /*******************************************************************/
 
-static bool LinkFallbackErrno(int err)
-{
-    return (err == EPERM || err == EACCES || err == EOPNOTSUPP ||
-            err == ENOSYS || err == EXDEV);
-}
-
 bool LinkOrCopyWithFallback(const char *from, const char *to, int sym,
                             bool copy_on_unsupported)
 {
 #ifdef __MINGW32__                    // only copy on Windows for now
+    (void) sym;
+    (void) copy_on_unsupported;
 
     if (!CopyFile(from, to, TRUE))
     {
@@ -201,7 +197,9 @@ bool LinkOrCopyWithFallback(const char *from, const char *to, int sym,
     int rc = sym ? symlink(from, to) : link(from, to);
     if (rc != 0)
     {
-        if (copy_on_unsupported && LinkFallbackErrno(errno))
+        if (copy_on_unsupported &&
+            (errno == EPERM || errno == EACCES || errno == EOPNOTSUPP ||
+             errno == ENOSYS || errno == EXDEV))
         {
             return File_Copy(from, to);
         }
