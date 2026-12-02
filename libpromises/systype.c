@@ -22,6 +22,7 @@
   included file COSL.txt.
 */
 
+#include <platform.h>
 #include <systype.h>
 #if defined __FreeBSD__
 #include <sys/param.h>
@@ -147,3 +148,81 @@ const char *const VFSTAB[] =
     [PLATFORM_CONTEXT_VMWARE] = "/etc/fstab",         /* vmware */
     [PLATFORM_CONTEXT_ANDROID] = "",                  /* android */
 };
+
+#ifndef _WIN32
+static bool IsSafeAbsolutePsDir(const char *dir)
+{
+    return (dir != NULL && dir[0] == '/' &&
+            strstr(dir, "..") == NULL &&
+            strpbrk(dir, " \t\r\n") == NULL);
+}
+
+const char *ResolveTermuxPsCommand(const char *compiled_bindir,
+                                   const char *env_prefix,
+                                   uid_t euid,
+                                   const char *default_ps,
+                                   char *buf,
+                                   size_t buf_size)
+{
+    assert(buf != NULL && buf_size > 0);
+
+    if (IsSafeAbsolutePsDir(compiled_bindir) &&
+        strcmp(compiled_bindir, "/bin") != 0 &&
+        strcmp(compiled_bindir, "/system/bin") != 0)
+    {
+        int n = snprintf(buf, buf_size, "%s/ps", compiled_bindir);
+        if (n > 0 && (size_t) n < buf_size && access(buf, X_OK) == 0)
+        {
+            return buf;
+        }
+    }
+
+    static const char termux_ps[] = "/data/data/com.termux/files/usr/bin/ps";
+    if (access(termux_ps, X_OK) == 0)
+    {
+        return termux_ps;
+    }
+
+    if (euid != 0 && IsSafeAbsolutePsDir(env_prefix))
+    {
+        int n = snprintf(buf, buf_size, "%s/bin/ps", env_prefix);
+        if (n > 0 && (size_t) n < buf_size && access(buf, X_OK) == 0)
+        {
+            return buf;
+        }
+    }
+
+    if (default_ps != NULL && access(default_ps, X_OK) == 0)
+    {
+        return default_ps;
+    }
+
+    if (access("/system/bin/ps", X_OK) == 0)
+    {
+        return "/system/bin/ps";
+    }
+
+    return default_ps;
+}
+
+const char *GetPsCommand(char *buf, size_t buf_size)
+{
+# if defined(__TERMUX__) || defined(__ANDROID__)
+#  ifdef BINDIR
+    const char *compiled_bindir = BINDIR;
+#  else
+    const char *compiled_bindir = NULL;
+#  endif
+    return ResolveTermuxPsCommand(compiled_bindir,
+                                  getenv("PREFIX"),
+                                  geteuid(),
+                                  VPSCOMM[VPSHARDCLASS],
+                                  buf,
+                                  buf_size);
+# else
+    (void) buf;
+    (void) buf_size;
+    return VPSCOMM[VPSHARDCLASS];
+# endif
+}
+#endif /* !_WIN32 */

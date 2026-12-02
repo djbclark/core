@@ -25,6 +25,9 @@
 #ifndef CFENGINE_SYSTYPE_H
 #define CFENGINE_SYSTYPE_H
 
+#include <stddef.h>
+#include <sys/types.h>
+
 /*******************************************************************/
 
 typedef enum
@@ -62,6 +65,16 @@ extern const char *const CLASSTEXT[PLATFORM_CONTEXT_MAX];
 extern const char *const VPSCOMM[PLATFORM_CONTEXT_MAX];
 extern const char *const VPSOPTS[PLATFORM_CONTEXT_MAX];
 extern const char *const VFSTAB[PLATFORM_CONTEXT_MAX];
+
+#ifndef _WIN32
+const char *ResolveTermuxPsCommand(const char *compiled_bindir,
+                                   const char *env_prefix,
+                                   uid_t euid,
+                                   const char *default_ps,
+                                   char *buf,
+                                   size_t buf_size);
+const char *GetPsCommand(char *buf, size_t buf_size);
+#endif
 
 /*******************************************************************/
 

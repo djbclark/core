@@ -901,6 +901,61 @@ static void test_platform_specific_ps_examples(void)
     }
 }
 
+static void test_termux_ps_and_args_header(void)
+{
+    char *names[CF_PROCCOLS] = { 0 };
+    char *fields[CF_PROCCOLS] = { 0 };
+    int start[CF_PROCCOLS] = { 0 };
+    int end[CF_PROCCOLS] = { 0 };
+    const time_t pstime = 1764600000;
+
+    /* 1. Exact Termux procps-ng column layout from live Termux device probe */
+    const char *termux_hdr =
+        "USER                             PID  PPID  PGID %CPU %MEM    VSZ  NI       RSS TTY      NLWP STIME     ELAPSED     TIME COMMAND";
+    const char *termux_line =
+        "u0_a591                        12345 12300 12345  0.1  0.2 123456   0     12345 ?           1 12:00    01:02:03 00:00:01 /data/data/com.termux/files/usr/bin/cf-serverd -Ff";
+
+    GetProcessColumnNames(termux_hdr, names, start, end);
+    assert_true(SplitProcLine(termux_line, pstime, names, start, end,
+                              PCA_AllColumnsPresent, fields));
+    assert_string_equal(fields[0], "u0_a591");
+    assert_string_equal(fields[1], "12345");
+    assert_string_equal(fields[14], "/data/data/com.termux/files/usr/bin/cf-serverd -Ff");
+
+    ProcessSelect match_all = { 0 };
+    assert_true(SelectProcess(termux_line, pstime, names, start, end,
+                              "cf-serverd", &match_all, false));
+
+    free_and_null_strings(fields);
+    free_and_null_strings(names);
+
+    /* 2. ARGS trailing header accepted cleanly for both SplitProcLine and SelectProcess */
+    const char *args_hdr = "USER       PID ARGS";
+    const char *args_line = "u0_a591  12345 /data/data/com.termux/files/usr/bin/cf-serverd -Ff";
+
+    GetProcessColumnNames(args_hdr, names, start, end);
+    assert_true(SplitProcLine(args_line, pstime, names, start, end,
+                              PCA_AllColumnsPresent, fields));
+    assert_string_equal(fields[2], "/data/data/com.termux/files/usr/bin/cf-serverd -Ff");
+    assert_true(SelectProcess(args_line, pstime, names, start, end,
+                              "cf-serverd", &match_all, false));
+
+    free_and_null_strings(fields);
+    free_and_null_strings(names);
+
+    /* 3. Verbatim toybox ps usage/help lines fail closed instead of matching */
+    const char *toybox_hdr = "Command line field types:";
+    const char *toybox_line =
+        "  ARGS    CMDLINE minus initial path     CMD     Thread name (/proc/TID/stat:2)";
+
+    GetProcessColumnNames(toybox_hdr, names, start, end);
+    assert_false(SplitProcLine(toybox_line, pstime, names, start, end,
+                               PCA_AllColumnsPresent, fields));
+
+    free_and_null_strings(fields);
+    free_and_null_strings(names);
+}
+
 int main(void)
 {
     PRINT_TEST_BANNER();
@@ -914,6 +969,7 @@ int main(void)
             unit_test(test_split_line_serious_overspill),
             unit_test(test_platform_extra_table),
             unit_test(test_platform_specific_ps_examples),
+            unit_test(test_termux_ps_and_args_header),
         };
 
     return run_tests(tests);
