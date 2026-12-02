@@ -109,6 +109,8 @@ void CloseNetwork(void);
 #endif
 
 bool LinkOrCopy(const char *from, const char *to, int sym);
+bool LinkOrCopyWithFallback(const char *from, const char *to, int sym,
+                            bool copy_on_unsupported);
 
 /* storage_tools.c */
 
