@@ -116,6 +116,8 @@ static const char *UCB_STYLE_PS_ARGS = "axwww";
 static const PsColumnAlgorithm UCB_STYLE_PS_COLUMN_ALGORITHM = PCA_ZombieSkipEmptyColumns;
 #endif
 
+static bool IsCommandColumnName(const char *name);
+static bool SelectProcCommandRegexMatch(const char *regex, bool anchored, char **colNames, char **line);
 static bool SelectProcRangeMatch(char *name1, char *name2, int min, int max, char **names, char **line);
 static bool SelectProcRegexMatch(const char *name1, const char *name2, const char *regex, bool anchored, char **colNames, char **line);
 static bool SplitProcLine(const char *proc,
@@ -170,7 +172,7 @@ static bool SelectProcess(const char *procentry,
                  names[i], column[i]);
     }
 
-    if (!SelectProcRegexMatch("CMD", "COMMAND", process_regex, false, names, column))
+    if (!SelectProcCommandRegexMatch(process_regex, false, names, column))
     {
         result = false;
         goto cleanup;
@@ -293,7 +295,7 @@ static bool SelectProcess(const char *procentry,
         unmatched_attribute = true;
     }
 
-    if (SelectProcRegexMatch("CMD", "COMMAND", a->command, true, names, column))
+    if (SelectProcCommandRegexMatch(a->command, true, names, column))
     {
         StringSetAdd(process_select_attributes, xstrdup("command"));
     }
@@ -662,6 +664,24 @@ static bool SelectProcRegexMatch(const char *name1, const char *name2,
     return false;
 }
 
+static bool IsCommandColumnName(const char *name)
+{
+    return (name != NULL &&
+            (strcmp(name, "CMD") == 0 ||
+             strcmp(name, "COMMAND") == 0 ||
+             strcmp(name, "ARGS") == 0));
+}
+
+static bool SelectProcCommandRegexMatch(const char *regex, bool anchored,
+                                        char **colNames, char **line)
+{
+    if (GetProcColumnIndex("CMD", "COMMAND", colNames) != -1)
+    {
+        return SelectProcRegexMatch("CMD", "COMMAND", regex, anchored, colNames, line);
+    }
+    return SelectProcRegexMatch("ARGS", "ARGS", regex, anchored, colNames, line);
+}
+
 static void PrintStringIndexLine(int prefix_spaces, int len)
 {
     char arrow_str[CF_BUFSIZE];
@@ -899,8 +919,7 @@ Solaris 9:
             }
         }
 
-        bool cmd = (strcmp(names[field], "CMD") == 0 ||
-                    strcmp(names[field], "COMMAND") == 0);
+        bool cmd = IsCommandColumnName(names[field]);
         bool stime = !cmd && (strcmp(names[field], "STIME") == 0);
         bool is_user_field = StringEqual(names[field], "USER");
 
@@ -1113,7 +1132,7 @@ bool IsProcessNameRunning(char *procNameRegex)
 
         ApplyPlatformExtraTable(colHeaders, lineSplit);
 
-        if (SelectProcRegexMatch("CMD", "COMMAND", procNameRegex, true, colHeaders, lineSplit))
+        if (SelectProcCommandRegexMatch(procNameRegex, true, colHeaders, lineSplit))
         {
             matched = true;
         }
@@ -1530,8 +1549,7 @@ static void ReadFromUcbPsPipe(FILE *cmd)
                 {
                     pidcol = i;
                 }
-                else if (strcmp(names[i], "COMMAND") == 0
-                           || strcmp(names[i], "CMD") == 0)
+                else if (IsCommandColumnName(names[i]))
                 {
                     cmdcol = i;
                 }
@@ -1640,7 +1658,7 @@ static void ApplyPlatformExtraTable(char **names, char **columns)
 
     for (int i = 0; names[i] && columns[i]; i++)
     {
-        if (strcmp(names[i], "COMMAND") == 0 || strcmp(names[i], "CMD") == 0)
+        if (IsCommandColumnName(names[i]))
         {
             free(columns[i]);
             columns[i] = xstrdup(StringMapGet(UCB_PS_MAP, columns[pidcol]));
@@ -1667,7 +1685,7 @@ static inline void ApplyPlatformExtraTable(ARG_UNUSED char **names, ARG_UNUSED c
 bool LoadProcessTable()
 {
     FILE *prp;
-    char pscomm[CF_MAXLINKSIZE];
+    char pscomm[CF_BUFSIZE];
     Item *rootprocs = NULL;
     Item *otherprocs = NULL;
 
@@ -1684,7 +1702,14 @@ bool LoadProcessTable()
 
     const char *psopts = GetProcessOptions();
 
-    snprintf(pscomm, CF_MAXLINKSIZE, "%s %s", VPSCOMM[VPSHARDCLASS], psopts);
+    char psbin[CF_BUFSIZE];
+    int ps_len = snprintf(pscomm, sizeof(pscomm), "%s %s",
+                          GetPsCommand(psbin, sizeof(psbin)), psopts);
+    if (ps_len < 0 || (size_t) ps_len >= sizeof(pscomm))
+    {
+        Log(LOG_LEVEL_ERR, "Process table command exceeds buffer limit");
+        return false;
+    }
 
     Log(LOG_LEVEL_VERBOSE, "Observe process table with %s", pscomm);
 
@@ -1730,6 +1755,12 @@ bool LoadProcessTable()
             {
                 Log(LOG_LEVEL_ERR, "Unable to read process list with command '%s'. (fread: %s)", pscomm, GetErrorStr());
                 cf_pclose(prp);
+                DeleteItemList(PROCESSTABLE);
+                PROCESSTABLE = NULL;
+# ifdef HAVE_GETZONEID
+                SeqDestroy(pidlist);
+                SeqDestroy(rootpidlist);
+# endif
                 free(vbuff);
                 return false;
             }
@@ -1765,7 +1796,21 @@ bool LoadProcessTable()
         header = false;
     }
 
-    cf_pclose(prp);
+    int ps_rc = cf_pclose(prp);
+    if (ps_rc != 0)
+    {
+        Log(LOG_LEVEL_ERR,
+            "Process table command '%s' exited with status %d; discarding output.",
+            pscomm, ps_rc);
+        DeleteItemList(PROCESSTABLE);
+        PROCESSTABLE = NULL;
+# ifdef HAVE_GETZONEID
+        SeqDestroy(pidlist);
+        SeqDestroy(rootpidlist);
+# endif
+        free(vbuff);
+        return false;
+    }
 
 /* Now save the data */
     const char* const statedir = GetStateDir();

@@ -77,8 +77,14 @@ void MonProcessesGatherData(double *cf_this)
 static bool GatherProcessUsers(Item **userList, int *userListSz, int *numRootProcs, int *numOtherProcs)
 {
     char pscomm[CF_BUFSIZE];
-    xsnprintf(pscomm, sizeof(pscomm), "%s %s",
-              VPSCOMM[VPSHARDCLASS], VPSOPTS[VPSHARDCLASS]);
+    char psbin[CF_BUFSIZE];
+    int ps_len = snprintf(pscomm, sizeof(pscomm), "%s %s",
+                          GetPsCommand(psbin, sizeof(psbin)), VPSOPTS[VPSHARDCLASS]);
+    if (ps_len < 0 || (size_t) ps_len >= sizeof(pscomm))
+    {
+        Log(LOG_LEVEL_ERR, "Process table command exceeds buffer limit");
+        return false;
+    }
 
     FILE *pp;
     if ((pp = cf_popen(pscomm, "r", true)) == NULL)
@@ -151,7 +157,17 @@ static bool GatherProcessUsers(Item **userList, int *userListSz, int *numRootPro
         Log(LOG_LEVEL_DEBUG, "Users in the process table: (%s)", s);
         free(s);
     }
-    cf_pclose(pp);
+    if (cf_pclose(pp) != 0)
+    {
+        DeleteItemList(*userList);
+        *userList = NULL;
+        *userListSz = 0;
+        *numRootProcs = 0;
+        *numOtherProcs = 0;
+        free(vbuff);
+        return false;
+    }
+
     free(vbuff);
     return true;
 }
